@@ -13,12 +13,22 @@ cortex-midi run "$HOME/.cargo/bin/e_midi" list
 cortex-midi run "$HOME/.cargo/bin/e_midi"
 ```
 
-For a Bash shortcut add this function to ~/.bashrc. Remove it and start a new
-shell to bypass the shim. The Cargo binary stays unchanged.
+On stock Cortex run [the standalone installer](../scripts/install-midi.sh)
+inside Ubuntu instead of the initial setup command. It performs setup for you.
+It needs Git when the source files are absent.
 
-```sh
-e_midi() { cortex-midi run "$HOME/.cargo/bin/e_midi" "$@"; }
+For the default Cargo installation, run these commands as the Cortex user.
+
+```bash
+cortex-midi enable e_midi
+source ~/.local/share/cortex-midi/emidi.bash
+e_midi list
 ```
+
+The source command is only needed in an already open Bash tab. The enable
+command adds one line to ~/.bashrc, even if run repeatedly. Remove the line
+that sources emidi.bash and start a new shell to undo it. Use the full path
+to the binary to bypass the shim. Running sudo e_midi also bypasses it.
 
 ## Output choices
 

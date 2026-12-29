@@ -5,7 +5,7 @@ dir="$HOME/.local/share/cortex-midi"
 src=/usr/local/share/cortex-midi/cortex-midi.c
 mkdir -p "$dir"
 usage() {
-    echo "Usage: cortex-midi setup | build | status | list | monitor ID:PORT | run [--port ID:PORT] PROGRAM [ARGS...]" >&2
+    echo "Usage: cortex-midi setup | build | enable e_midi | status | list | monitor ID:PORT | run [--port ID:PORT] PROGRAM [ARGS...]" >&2
     exit 2
 }
 build() (
@@ -22,10 +22,37 @@ case "${1:-}" in
         cortex-audio status >/dev/null || cortex-audio setup
         sudo apt-get install -y --no-install-recommends build-essential libasound2-dev libfluidsynth3 timgm6mb-soundfont
         # Only the headers are needed. Avoid pulling in desktop development packages.
-        (cd "$dir"; apt-get download libfluidsynth-dev; dpkg-deb -x libfluidsynth-dev_*.deb sdk)
+        (
+            tmp=$(mktemp -d "$dir/headers.XXXXXX")
+            trap 'rm -rf -- "$tmp"' EXIT
+            cd "$tmp"
+            apt-get download libfluidsynth-dev
+            dpkg-deb -x libfluidsynth-dev_*.deb "$dir/sdk"
+        )
         build
         ;;
     build) build ;;
+    enable)
+        [[ $# == 2 && $2 == e_midi ]] || usage
+        [[ -r "$dir/midi.so" ]] || { echo "Run cortex-midi setup first" >&2; exit 1; }
+        helper="$dir/emidi.bash"
+        hook='[ ! -r ~/.local/share/cortex-midi/emidi.bash ] || source ~/.local/share/cortex-midi/emidi.bash'
+        tmp=$(mktemp "$dir/emidi.XXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        cat > "$tmp" <<'BASH'
+# Cortex MIDI output for the Cargo-installed player
+e_midi() { cortex-midi run "$HOME/.cargo/bin/e_midi" "$@"; }
+BASH
+        if [[ -e "$helper" ]] && ! cmp -s "$tmp" "$helper"; then
+            echo "Existing $helper differs. Back it up before enabling." >&2
+            exit 1
+        fi
+        mv "$tmp" "$helper"
+        if ! grep -Fqx -- "$hook" "$HOME/.bashrc" 2>/dev/null; then
+            printf '\n%s\n' "$hook" >> "$HOME/.bashrc"
+        fi
+        echo 'Open a new Bash tab or run: source ~/.local/share/cortex-midi/emidi.bash'
+        ;;
     status)
         if [[ -r "$dir/midi.so" ]]; then echo "MIDI shim installed"; else echo "Run cortex-midi setup"; fi
         cortex-audio status || true

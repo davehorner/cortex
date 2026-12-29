@@ -77,6 +77,40 @@ Want a desktop with windows and a web browser? Open the menu and tap **Desktop**
 - Connect from your computer with SSH (`cortex-sshd`)
 - Use your phone from scripts: notifications, clipboard, battery, vibration (`cortex-api`)
 
+## Play MIDI on stock Cortex
+
+You can use your phone speakers with the existing Cortex APK. Run these commands
+in a Cortex Bash tab with Git installed. The installer uses Ubuntu's package
+manager to install build tools, FluidSynth and a General MIDI soundfont.
+It uses the Cortex audio bridge and leaves the Android app and Cargo binary intact.
+
+```bash
+git clone --depth 1 --filter=blob:none --no-checkout --branch feature/android-midi https://github.com/davehorner/cortex.git cortex-midi-src
+cd cortex-midi-src
+git checkout HEAD -- scripts/install-midi.sh app/src/main/assets/scripts/cortex-midi.c app/src/main/assets/scripts/cortex-midi.sh
+bash scripts/install-midi.sh
+```
+
+If you already have [the standalone installer](scripts/install-midi.sh), you can
+also run it by itself with `bash install-midi.sh`. It fetches the two source
+files from this fork using Git.
+
+For the Cargo player, install Rust and Cargo first if needed. Skip the first
+command if you already have e_midi installed.
+
+```bash
+cargo install e_midi --version 0.5.3
+cortex-midi enable e_midi
+source ~/.local/share/cortex-midi/emidi.bash
+e_midi list
+e_midi
+```
+
+New Bash tabs load the shortcut automatically. Run `e_midi` without `sudo`
+because sudo bypasses the shell function. The compatibility layer supports
+the player's ALSA MIDI output calls. Access to Android MIDI hardware requires
+the fork's APK. See [MIDI setup and troubleshooting](docs/midi.md).
+
 ## Good to know
 
 - **Is it safe?** Yes. Cortex is a normal app. It cannot change Android or other apps.
