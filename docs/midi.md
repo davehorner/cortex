@@ -55,14 +55,33 @@ LIST, OUT id:port or IN id:port, followed by a newline. A zero status byte
 precedes UTF-8 list lines or a raw MIDI byte stream. A nonzero byte or early
 disconnect means the request failed. No timestamps or MIDI 2.0 packets.
 
+## aplaymidi and Python Mido
+
+Install optional clients and list the software destination inside Cortex.
+
+```sh
+sudo apt-get install --no-install-recommends alsa-utils python3-mido python3-rtmidi
+cortex-midi run aplaymidi -l
+cortex-midi run aplaymidi -p 128:0 example.mid
+cortex-midi run python3 -c 'import mido; print(mido.get_output_names())'
+```
+
+Launch Python scripts with `cortex-midi run python3 script.py`. The launcher
+defaults MIDO_BACKEND to mido.backends.rtmidi/LINUX_ALSA to avoid automatic
+JACK fallback when no MIDI inputs exist. Explicit overrides take precedence.
+Run `python3 tests/device/midi-clients.py` to measure both clients on a
+temporary silent PulseAudio sink with a single test note.
+
 ## Compatibility limits and testing
 
 Only use the LD_PRELOAD launcher with tested programs. It implements the
 ALSA sequencer output calls used by e_midi 0.5.3 and midir, including device
 enumeration, subscription and direct events. Do not preload it system-wide.
 Other ALSA calls can pass the private handle to libasound and crash.
-There is no kernel sequencer, ALSA input, scheduling or routing between
-clients. Monitoring uses the Android socket directly.
+The shim handles one synchronous, ordered MIDI 1.0 queue with absolute ticks,
+PPQ and tempo changes. It does not provide real-time or relative timestamps,
+UMP, kernel sequencing, ALSA input or routing between clients. Monitoring
+uses the Android socket directly.
 
 Run `bash tests/device/midi-output.sh` in Ubuntu for a one-note test on an
 isolated PulseAudio sink. The Android instrumentation class CortexMidiTest

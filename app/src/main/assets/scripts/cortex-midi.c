@@ -1,9 +1,10 @@
-/* Opt-in ALSA sequencer output subset for midir. Never preload globally. */
+/* Opt-in ALSA sequencer output subset for midir, RtMidi and aplaymidi. Never preload globally. */
 #include <alsa/asoundlib.h>
 #include <fluidsynth.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <time.h>
 
 #define DEST 128
 #define SELF 129
@@ -63,6 +64,10 @@ struct _snd_seq {
     fluid_audio_driver_t *audio;
     snd_midi_event_t *decoder;
     int fd;
+    size_t buffer_size;
+    unsigned int tempo, tick, remainder;
+    int ppq, running;
+    struct timespec deadline;
 };
 
 static void disconnect_output(snd_seq_t *s) {
@@ -71,14 +76,21 @@ static void disconnect_output(snd_seq_t *s) {
     if (s->audio) delete_fluid_audio_driver(s->audio);
     if (s->synth) delete_fluid_synth(s->synth);
     if (s->settings) delete_fluid_settings(s->settings);
-    *s = (snd_seq_t){ .fd = -1 };
+    s->fd = -1;
+    s->settings = NULL;
+    s->audio = NULL;
+    s->synth = NULL;
+    s->decoder = NULL;
 }
 
 int snd_seq_open(snd_seq_t **out, const char *name, int streams, int mode) {
-    if (streams != SND_SEQ_OPEN_OUTPUT) return -ENOTSUP;
+    if (streams != SND_SEQ_OPEN_OUTPUT && streams != SND_SEQ_OPEN_DUPLEX && streams != SND_SEQ_OPEN_INPUT) return -ENOTSUP;
     *out = calloc(1, sizeof **out);
     if (!*out) return -ENOMEM;
     (*out)->fd = -1;
+    (*out)->buffer_size = 16384;
+    (*out)->tempo = 500000;
+    (*out)->ppq = 96;
     return 0;
 }
 int snd_seq_close(snd_seq_t *s) { disconnect_output(s); free(s); return 0; }
@@ -112,9 +124,8 @@ int snd_seq_query_next_port(snd_seq_t *s, snd_seq_port_info_t *i) {
     if (previous != -1 && previous != 255) return -ENOENT;
     return snd_seq_get_any_port_info(s, snd_seq_port_info_get_client(i), 0, i);
 }
-int snd_seq_subscribe_port(snd_seq_t *s, snd_seq_port_subscribe_t *sub) {
-    const snd_seq_addr_t *dest = snd_seq_port_subscribe_get_dest(sub);
-    if (dest->client != DEST || dest->port) return -ENOENT;
+int snd_seq_connect_to(snd_seq_t *s, int port, int client, int dest_port) {
+    if (client != DEST || dest_port) return -ENOENT;
     if (s->settings || s->fd >= 0) return -EBUSY;
     if (target()) {
         char cmd[96];
@@ -138,6 +149,15 @@ int snd_seq_subscribe_port(snd_seq_t *s, snd_seq_port_subscribe_t *sub) {
 fail:
     disconnect_output(s);
     return -EIO;
+}
+int snd_seq_subscribe_port(snd_seq_t *s, snd_seq_port_subscribe_t *sub) {
+    const snd_seq_addr_t *dest = snd_seq_port_subscribe_get_dest(sub);
+    return snd_seq_connect_to(s, 0, dest->client, dest->port);
+}
+int snd_seq_disconnect_to(snd_seq_t *s, int port, int client, int dest_port) {
+    if (client != DEST || dest_port) return -ENOENT;
+    disconnect_output(s);
+    return 0;
 }
 int snd_seq_unsubscribe_port(snd_seq_t *s, snd_seq_port_subscribe_t *sub) {
     disconnect_output(s);
@@ -183,5 +203,96 @@ int snd_seq_event_output_direct(snd_seq_t *s, snd_seq_event_t *e) {
     default: return -ENOTSUP;
     }
     return sizeof *e;
+}
+
+/* RtMidi probes both directions even when Mido only lists outputs. No
+ * readable ports are advertised. Never pass our private handle to alsa-lib. */
+int snd_seq_event_input_pending(snd_seq_t *s, int fetch) { return 0; }
+int snd_seq_event_input(snd_seq_t *s, snd_seq_event_t **ev) { return -EAGAIN; }
+int snd_seq_poll_descriptors_count(snd_seq_t *s, short events) { return 0; }
+int snd_seq_poll_descriptors(snd_seq_t *s, struct pollfd *p, unsigned int n, short events) { return 0; }
+int snd_seq_create_port(snd_seq_t *s, snd_seq_port_info_t *i) {
+    if (!snd_seq_port_info_get_port_specified(i)) snd_seq_port_info_set_port(i, 0);
+    return 0;
+}
+int snd_seq_get_port_info(snd_seq_t *s, int port, snd_seq_port_info_t *i) {
+    snd_seq_port_info_set_client(i, SELF);
+    snd_seq_port_info_set_port(i, port);
+    return 0;
+}
+int snd_seq_set_port_info(snd_seq_t *s, int port, snd_seq_port_info_t *i) { return 0; }
+int snd_seq_set_client_midi_version(snd_seq_t *s, int v) { return v ? -ENOTSUP : 0; }
+int snd_seq_ump_event_output(snd_seq_t *s, snd_seq_ump_event_t *e) { return -ENOTSUP; }
+size_t snd_seq_get_output_buffer_size(snd_seq_t *s) { return s->buffer_size; }
+int snd_seq_set_output_buffer_size(snd_seq_t *s, size_t n) { s->buffer_size = n; return 0; }
+int snd_seq_parse_address(snd_seq_t *s, snd_seq_addr_t *addr, const char *name) {
+    if (strcmp(name, "128:0") && strcmp(name, "128") && strcmp(name, label())) return -ENOENT;
+    *addr = (snd_seq_addr_t){ .client = DEST, .port = 0 };
+    return 0;
+}
+
+/* One synchronous MIDI 1.0 queue. aplaymidi merges tracks in tick order.
+ * Absolute monotonic deadlines avoid accumulating per-event wake-up delay. */
+int snd_seq_alloc_named_queue(snd_seq_t *s, const char *name) { return 1; }
+int snd_seq_free_queue(snd_seq_t *s, int q) { s->running = 0; return 0; }
+int snd_seq_sync_output_queue(snd_seq_t *s) { return 0; }
+int snd_seq_set_queue_tempo(snd_seq_t *s, int q, snd_seq_queue_tempo_t *t) {
+    int ppq = snd_seq_queue_tempo_get_ppq(t);
+    unsigned int tempo = snd_seq_queue_tempo_get_tempo(t);
+    if (ppq <= 0 || !tempo) return -EINVAL;
+    s->remainder = 0;
+    s->ppq = ppq;
+    s->tempo = tempo;
+    return 0;
+}
+int snd_seq_control_queue(snd_seq_t *s, int q, int type, int value, snd_seq_event_t *ev) {
+    if (ev && ev->queue != SND_SEQ_QUEUE_DIRECT) {
+        snd_seq_event_t scheduled = *ev;
+        scheduled.type = type;
+        scheduled.data.queue.param.value = value;
+        return snd_seq_event_output(s, &scheduled);
+    }
+    switch (type) {
+    case SND_SEQ_EVENT_START:
+        s->tick = 0;
+        s->remainder = 0;
+        s->running = 1;
+        return clock_gettime(CLOCK_MONOTONIC, &s->deadline) ? -errno : 0;
+    case SND_SEQ_EVENT_STOP:
+        s->running = 0;
+        return 0;
+    case SND_SEQ_EVENT_TEMPO:
+        if (value <= 0) return -EINVAL;
+        s->tempo = value;
+        return 0;
+    default: return -ENOTSUP;
+    }
+}
+int snd_seq_event_output(snd_seq_t *s, snd_seq_event_t *e) {
+    if (s->running && e->queue != SND_SEQ_QUEUE_DIRECT) {
+        if (e->flags & (SND_SEQ_TIME_STAMP_REAL | SND_SEQ_TIME_MODE_REL)) return -ENOTSUP;
+        unsigned int tick = e->time.tick;
+        if (tick < s->tick) return -EINVAL;
+        if (tick > s->tick) {
+            uint64_t units = (uint64_t)(tick - s->tick) * s->tempo + s->remainder;
+            uint64_t us = units / s->ppq;
+            s->remainder = units % s->ppq;
+            s->tick = tick;
+            s->deadline.tv_sec += us / 1000000;
+            s->deadline.tv_nsec += (long)(us % 1000000) * 1000;
+            if (s->deadline.tv_nsec >= 1000000000) {
+                s->deadline.tv_nsec -= 1000000000;
+                s->deadline.tv_sec++;
+            }
+            int rc;
+            do rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &s->deadline, NULL);
+            while (rc == EINTR);
+            if (rc) return -rc;
+        }
+    }
+    if (e->type == SND_SEQ_EVENT_TEMPO || e->type == SND_SEQ_EVENT_STOP ||
+        e->type == SND_SEQ_EVENT_START)
+        return snd_seq_control_queue(s, e->queue, e->type, e->data.queue.param.value, NULL);
+    return snd_seq_event_output_direct(s, e);
 }
 #endif

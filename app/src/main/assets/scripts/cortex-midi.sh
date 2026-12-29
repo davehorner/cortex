@@ -75,6 +75,8 @@ BASH
             export PULSE_SERVER="${PULSE_SERVER:-unix:/tmp/.cortex-desktop/pulse.sock}"
         fi
         (( $# )) || usage
+        # RtMidi auto-selection falls back to JACK when there are no inputs.
+        export MIDO_BACKEND="${MIDO_BACKEND:-mido.backends.rtmidi/LINUX_ALSA}"
         export LD_PRELOAD="$dir/midi.so${LD_PRELOAD:+:$LD_PRELOAD}"
         exec "$@" ;;
     *) usage ;;
