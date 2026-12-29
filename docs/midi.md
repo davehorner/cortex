@@ -1,34 +1,113 @@
 # MIDI playback in Cortex
 
-For Ubuntu inside Cortex, run the following once. This installs PulseAudio if
-necessary, the FluidSynth runtime, a General MIDI soundfont and build tools.
-The shim is compiled inside Ubuntu for the device ABI. Rebuild it after updating
-the source with `cortex-midi build`.
+## Install on stock Cortex
 
-```sh
-cortex-midi setup
-cortex-midi status
-cortex-midi list
-cortex-midi run "$HOME/.cargo/bin/e_midi" list
-cortex-midi run "$HOME/.cargo/bin/e_midi"
-```
-
-On stock Cortex run [the standalone installer](../scripts/install-midi.sh)
-inside Ubuntu instead of the initial setup command. It performs setup for you.
-It needs Git when the source files are absent.
-
-For the default Cargo installation, run these commands as the Cortex user.
+You can use your phone speakers with the existing Cortex APK. Run these commands
+in a Cortex Bash tab with Git installed. The installer uses Ubuntu's package
+manager to install build tools, FluidSynth and a General MIDI soundfont.
+It uses the Cortex audio bridge and leaves the Android app and Cargo binary intact.
 
 ```bash
+git clone --depth 1 --filter=blob:none --no-checkout --branch feature/android-midi https://github.com/davehorner/cortex.git cortex-midi-src
+cd cortex-midi-src
+git checkout HEAD -- scripts/install-midi.sh app/src/main/assets/scripts/cortex-midi.c app/src/main/assets/scripts/cortex-midi.sh
+bash scripts/install-midi.sh
+```
+
+If you already have [the standalone installer](../scripts/install-midi.sh), you can
+also run it by itself with `bash install-midi.sh`. It fetches the two source
+files from this fork using Git.
+
+## Install on a build with cortex-midi included
+
+Run `cortex-midi setup` once inside Ubuntu. The standalone installer already
+performs this step. Check the installation with `cortex-midi status` and
+`cortex-midi list`. After updating the shim source, run `cortex-midi build`.
+
+## Use e_midi
+
+For the Cargo player, install Rust and Cargo first if needed. Skip the first
+command if you already have e_midi installed.
+
+```bash
+cargo install e_midi --version 0.5.3
 cortex-midi enable e_midi
 source ~/.local/share/cortex-midi/emidi.bash
 e_midi list
+e_midi
 ```
 
-The source command is only needed in an already open Bash tab. The enable
-command adds one line to ~/.bashrc, even if run repeatedly. Remove the line
-that sources emidi.bash and start a new shell to undo it. Use the full path
-to the binary to bypass the shim. Running sudo e_midi also bypasses it.
+New Bash tabs load the shortcut automatically. Run `e_midi` without `sudo`
+because sudo bypasses the shell function. Enabling the shortcut adds one
+line to `~/.bashrc`. To undo it, remove the line that sources `emidi.bash`
+and start a new shell. To skip the shortcut entirely, use
+`cortex-midi run "$HOME/.cargo/bin/e_midi"`.
+
+## Play a MIDI file with aplaymidi
+
+Install the optional clients inside Cortex. The first package provides
+`aplaymidi`. The other two provide Python Mido and its RtMidi backend.
+
+```bash
+sudo apt-get install --no-install-recommends alsa-utils python3-mido python3-rtmidi
+cortex-midi run aplaymidi -l
+```
+
+Look for **Cortex FluidSynth** at port `128:0`. Replace `example.mid` with the
+path to your MIDI file.
+
+```bash
+cortex-midi run aplaymidi -p 128:0 example.mid
+```
+
+## Play a test note with Python Mido
+
+Start Python through the launcher.
+
+```bash
+cortex-midi run python3
+```
+
+Paste this example into Python and press Enter on a blank line after the
+last statement. It lists the outputs and plays A4 for one second.
+
+```python
+import mido
+import time
+
+print(mido.get_output_names())
+
+with mido.open_output() as port:
+    port.send(mido.Message('note_on', note=69, velocity=80))
+    time.sleep(1)
+    port.send(mido.Message('note_off', note=69))
+```
+
+You can also save the example as `test_note.py` and run
+`cortex-midi run python3 test_note.py`.
+
+## How the ALSA compatibility layer works
+
+On the test phone, Android had no `/dev/snd/seq`. The launcher loads a
+compatibility library (shim) for the selected program. It translates ALSA
+sequencer output into FluidSynth audio and sends it through PulseAudio to
+Cortex's Android audio bridge. All three clients ran without source changes.
+
+- **aplaymidi** uses one synchronous MIDI 1.0 queue. The shim plays events
+  in absolute tick order and handles pulses per quarter note (PPQ) and tempo
+  changes.
+- **Mido and RtMidi** probe both input and output during device discovery.
+  The shim accepts duplex initialization and reports an empty input list.
+  The launcher defaults `MIDO_BACKEND` to `mido.backends.rtmidi/LINUX_ALSA`
+  so RtMidi avoids falling back to JACK. An explicit backend setting takes
+  precedence.
+- **e_midi** uses direct MIDI events through Rust's `midir` library.
+
+**ALSA MIDI input is unsupported.** The shim also lacks relative and
+real-time timestamps, MIDI 2.0 UMP and routing between clients. Keep it
+scoped to tested applications with `cortex-midi run`. Loading it globally
+can crash programs that call unsupported ALSA functions. Android hardware
+MIDI access requires the fork's APK. See [output choices](#output-choices).
 
 ## Output choices
 
@@ -55,36 +134,44 @@ LIST, OUT id:port or IN id:port, followed by a newline. A zero status byte
 precedes UTF-8 list lines or a raw MIDI byte stream. A nonzero byte or early
 disconnect means the request failed. No timestamps or MIDI 2.0 packets.
 
-## aplaymidi and Python Mido
+## Verified playback on a Moto G 5G (2024)
 
-Install optional clients and list the software destination inside Cortex.
+These tests sent a single note to an isolated, silent PulseAudio sink
+on stock Cortex 1.40.2. Each test measured nonzero PCM samples. The peaks
+show that the software produced audio. They do not measure speaker volume.
 
-```sh
-sudo apt-get install --no-install-recommends alsa-utils python3-mido python3-rtmidi
-cortex-midi run aplaymidi -l
-cortex-midi run aplaymidi -p 128:0 example.mid
-cortex-midi run python3 -c 'import mido; print(mido.get_output_names())'
+| Client | MIDI output | Measured PCM peak |
+| --- | --- | ---: |
+| aplaymidi (alsa-utils 1.2.15.2) | Passed | 475 |
+| Python Mido 1.3.3 with python-rtmidi 1.5.8 | Passed | 475 |
+| e_midi 0.5.3 | Passed | 302 |
+
+To repeat the regression tests, run these commands in the Cortex repository
+inside Ubuntu after installing all three clients. The checkout command
+retrieves the tests omitted by the minimal installation above.
+
+```bash
+git checkout HEAD -- tests/device/midi-clients.py tests/device/midi-output.sh
+python3 tests/device/midi-clients.py
+bash tests/device/midi-output.sh
 ```
 
-Launch Python scripts with `cortex-midi run python3 script.py`. The launcher
-defaults MIDO_BACKEND to mido.backends.rtmidi/LINUX_ALSA to avoid automatic
-JACK fallback when no MIDI inputs exist. Explicit overrides take precedence.
-Run `python3 tests/device/midi-clients.py` to measure both clients on a
-temporary silent PulseAudio sink with a single test note.
+## Troubleshooting silent e_midi playback
 
-## Compatibility limits and testing
+If the port connects but playback is silent, check the terminal for
+`PublishSubscribeOpenError(IsMarkedForDestruction)`. During testing, a
+stale iceoryx2 service record for `e_midi_events_v011` stopped the player's
+background thread. Both the old and updated shims showed the same failure.
 
-Only use the LD_PRELOAD launcher with tested programs. It implements the
-ALSA sequencer output calls used by e_midi 0.5.3 and midir, including device
-enumeration, subscription and direct events. Do not preload it system-wide.
-Other ALSA calls can pass the private handle to libasound and crash.
-The shim handles one synchronous, ordered MIDI 1.0 queue with absolute ticks,
-PPQ and tempo changes. It does not provide real-time or relative timestamps,
-UMP, kernel sequencing, ALSA input or routing between clients. Monitoring
-uses the Android socket directly.
+Close all e_midi players and IPC clients. Before moving any record, verify
+that no process is using the service. We backed up only the inactive record
+identified by that exact service name in `/tmp/iceoryx2/services/`, then
+restarted the player so it could recreate the record. Two consecutive
+playback tests passed. Leave unrelated IPC records alone.
 
-Run `bash tests/device/midi-output.sh` in Ubuntu for a one-note test on an
-isolated PulseAudio sink. The Android instrumentation class CortexMidiTest
+## Android service tests
+
+The Android instrumentation class CortexMidiTest
 checks list, rejection of invalid ports, cleanup and restart. Physical device
 I/O needs a separate test with a connected MIDI device. Some Ubuntu builds
 emit GLib and SDL3 startup diagnostics even when PulseAudio works. Check for a
