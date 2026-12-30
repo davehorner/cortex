@@ -320,6 +320,7 @@ object ShellScriptsInstaller {
         val tools = listOf(
             "cortex-api" to "cortex-api.sh",
             "cortex-audio" to "cortex-audio.sh",
+            "cortex-chromium" to "cortex-chromium.sh",
             "cortex-session-bus" to "cortex-session-bus.sh",
             "notify-send" to "notify-send.sh",
             "cortex-sshd" to "cortex-sshd.sh",

@@ -76,6 +76,7 @@ Want a desktop with windows and a web browser? Open the menu and tap **Desktop**
 - Run small servers and bots (nginx, Redis, a Telegram bot)
 - Connect from your computer with SSH (`cortex-sshd`)
 - Use your phone from scripts: notifications, clipboard, battery, vibration (`cortex-api`)
+- [Run headless Chromium on ARM64](docs/chromium.md) with `cortex-chromium`
 
 ## Good to know
 
